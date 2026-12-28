@@ -1,8 +1,8 @@
 # aniflow
 
-Visualize your AniList library as a **franchise graph**: every anime becomes a
-node, prequel / sequel / side-story relations become edges, and each franchise
-is laid out chronologically from left to right.
+Spot the gaps in your AniList library: pick a franchise and see **every anime
+on a timeline**, in release order, with the ones you haven't watched outlined
+in red.
 
 The app talks to the public [AniList GraphQL API](https://graphql.anilist.co)
 directly from the browser — no backend, no authentication.
@@ -13,27 +13,26 @@ directly from the browser — no backend, no authentication.
 
 ## Features
 
-- **Load any public list** by AniList username, filterable by list status
-  (`COMPLETED`, `CURRENT`, `PLANNING`, …).
-- **Automatic relation expansion**: anime that relate to entries in your list
-  but aren't in it themselves are fetched in a bounded BFS, so franchises
-  look complete even when you've only watched part of them.
-- **Filter by relation type, format (TV, Movie, OVA, …) and airing status**.
-  Filters drive both the network expansion and the render, so nothing is
-  fetched that wouldn't be displayed.
-- **Per-franchise layout**: `dagre` computes a horizontal layout for each
-  connected component, then franchises are stacked vertically.
-- **Gap highlighting**: unwatched anime are outlined in red, and each
-  franchise in the right-hand sidebar shows an "unseen" counter.
-- **Local cache** (`localStorage`), keyed by username + list status, with a
-  *Force* button to refresh.
+- **Load any public profile** by AniList username. Every list is loaded, so each
+  card shows its real status: watched, in progress, planned, dropped…
+- **Complete franchises**: anime related to yours but missing from your lists
+  are fetched automatically, following each storyline to its end.
+- **Release timeline**: columns follow release dates, cards are numbered, and
+  arrows point from the older anime to the newer one. Anything other than a
+  plain sequel is labelled (prequel, side story, spin-off…).
+- **Gap highlighting**: released anime you haven't started are outlined in red
+  and counted in the franchise list.
+- **Filter by list, relation, format and airing status**. Each switched-off
+  filter shows how many anime it is hiding.
+- **Resilient loading**: AniList rate limits are waited out, errors are shown,
+  and an interrupted search resumes where it stopped.
+- **Local cache** (IndexedDB), with an *Actualiser* button to refresh.
 
 ## Stack
 
 - [React 19](https://react.dev) + [Vite 8](https://vitejs.dev) +
   [TypeScript](https://www.typescriptlang.org)
 - [@xyflow/react](https://reactflow.dev) for graph rendering
-- [@dagrejs/dagre](https://github.com/dagrejs/dagre) for layout
 - [Tailwind CSS v4](https://tailwindcss.com) for styling
 - [graphql-request](https://github.com/jasonkuhrt/graphql-request) +
   [GraphQL Code Generator](https://the-guild.dev/graphql/codegen) to type
@@ -49,8 +48,9 @@ yarn          # install dependencies
 yarn dev      # start the Vite dev server
 ```
 
-The app opens on `http://localhost:5173`. Enter an AniList username, pick a
-list (`Completed` by default), then hit **Load**.
+`src/graphql.ts` is not committed: run `yarn generate` once before the first
+start. The app opens on `http://localhost:5173/aniflow/`. Enter an AniList
+username, then hit **Charger**.
 
 Tip: you can pre-fill the username via the URL: `?username=yourname`.
 
@@ -72,22 +72,27 @@ Tip: you can pre-fill the username via the URL: `?username=yourname`.
 
 ```
 src/
-├── App.tsx                 # root component: UI state, loading, xyflow render
+├── App.tsx                 # root component: filters, franchise list
 ├── main.tsx                # React entry point
 ├── graphql.ts              # types generated from the AniList schema (do not edit)
-├── types.ts                # domain types (Visibility, Franchise, AnimeFlowNode…)
+├── types.ts                # domain types (Media, Library, Franchise, Link…)
+├── hooks/
+│   └── useLibrary.ts       # loading, expansion, progress and errors
 ├── components/
-│   ├── AnimeNode.tsx       # xyflow node + reusable CoverImage
-│   └── ui.tsx              # UI primitives (Section, ChipGroup, SegmentedGroup)
+│   ├── FranchiseGraph.tsx  # xyflow view of one franchise
+│   ├── AnimeNode.tsx       # anime card, year header, CoverImage
+│   ├── RelationEdge.tsx    # link drawn along precomputed waypoints
+│   └── ui.tsx              # UI primitives (Section, Chip, ChipGroup)
 └── lib/
-    ├── anilist.ts          # endpoint + GraphQL queries (collection + page)
-    ├── constants.ts        # node dimensions, enum lists, toggle() helper
-    ├── expand.ts           # BFS that expands relations beyond the user's list
-    ├── build-graph.ts      # orchestrator (collect → franchises → layout)
+    ├── anilist.ts          # GraphQL queries, retries, rate limits
+    ├── cache.ts            # IndexedDB cache
+    ├── constants.ts        # node dimensions, filter values, labels
+    ├── expand.ts           # fetches relations until franchises are complete
     └── graph/
-        ├── collect.ts      # builds nodes/edges oriented older → newer
-        ├── franchises.ts   # connected components, "base" picker, filters
-        └── layout.ts       # dagre per franchise, vertical stacking
+        ├── traverse.ts     # filters: what is reached, missing or hidden
+        ├── chronology.ts   # release order, links oriented older → newer
+        ├── franchises.ts   # connected components, base picker, gaps
+        └── layout.ts       # timeline columns, rows and link routing
 ```
 
 ## GraphQL type generation
