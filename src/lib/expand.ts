@@ -1,99 +1,53 @@
-import { request } from 'graphql-request'
+import type { Media, Visibility } from '../types'
+import { fetchMedia, MEDIA_PER_PAGE, type RequestOptions } from './anilist'
+import { type MediaSources, traverse } from './graph/traverse'
 
-import { type MediaEdge, type MediaList, type MediaListCollection } from '../graphql'
-import type { ExpandedMedia, Visibility } from '../types'
-import { endpoint, pageQuery } from './anilist'
+/**
+ * Safety net against a runaway expansion. Each round fetches one more step of
+ * every storyline at once, so real franchises finish well before this.
+ */
+const MAX_ROUNDS = 40
 
 export interface ExpansionProgress {
-  extras: Map<number, ExpandedMedia>
+  extras: Map<number, Media>
   done: number
   total: number
 }
 
-export async function expandUnseenRelations(
-  collection: MediaListCollection,
-  seenIds: Set<number>,
+/**
+ * Fetch the relations of every reachable anime we don't know yet, until the
+ * franchises are complete. Rejects on the first batch that can't be fetched;
+ * whatever was reported through `onProgress` stays valid, and calling again
+ * resumes from there.
+ */
+export async function expandRelations(
+  sources: MediaSources,
   visibility: Visibility,
-  onProgress: (state: ExpansionProgress) => void,
-  maxIterations = 4,
-): Promise<Map<number, ExpandedMedia>> {
-  const extras = new Map<number, ExpandedMedia>()
-  const queued = new Set<number>()
-  let frontier: number[] = []
+  options: RequestOptions & { onProgress: (progress: ExpansionProgress) => void },
+): Promise<void> {
+  let extras = sources.extras
+  let done = 0
 
-  // Only follow relations the user explicitly enabled, and only fetch targets
-  // whose format/status the user wants to see. Shallow relation nodes carry
-  // enough metadata (format/status) for us to gate here before fetching.
-  // Strict matching: relation, format AND status must all be in the user's
-  // selection. Anime with a missing/unknown format or status are rejected so
-  // expansion never fetches anything the display would hide anyway.
-  const acceptEdge = (
-    edge: MediaEdge | null | undefined,
-  ): edge is MediaEdge & {
-    node: NonNullable<MediaEdge['node']>
-    relationType: NonNullable<MediaEdge['relationType']>
-  } => {
-    if (!edge?.node || !edge.relationType) return false
-    if (!visibility.relation.includes(edge.relationType)) return false
-    const n = edge.node
-    if (!n.format || !visibility.format.includes(n.format)) return false
-    if (!n.status || !visibility.status.includes(n.status)) return false
-    return true
-  }
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const missing = [...traverse({ ...sources, extras }, visibility).missing.values()]
+    if (missing.length === 0) return
+    const total = done + missing.length
+    options.onProgress({ extras, done, total })
 
-  const queueFromEdge = (edge: MediaEdge | null | undefined) => {
-    if (!acceptEdge(edge)) return
-    const id = edge.node.id
-    if (seenIds.has(id) || queued.has(id)) return
-    queued.add(id)
-    frontier.push(id)
-  }
-
-  for (const list of collection.lists ?? []) {
-    for (const entry of (list?.entries ?? []) as MediaList[]) {
-      for (const edge of entry.media?.relations?.edges ?? []) {
-        queueFromEdge(edge)
-      }
+    for (let i = 0; i < missing.length; i += MEDIA_PER_PAGE) {
+      const batch = missing.slice(i, i + MEDIA_PER_PAGE)
+      const fetched = await fetchMedia(
+        batch.map((media) => media.id),
+        options,
+      )
+      extras = new Map(extras)
+      // An id AniList doesn't return has no page of its own: keep the shallow
+      // copy with no relations, otherwise we would ask for it forever.
+      for (const media of batch) extras.set(media.id, { ...media, relations: { edges: [] } })
+      for (const media of fetched) extras.set(media.id, media)
+      done += batch.length
+      options.onProgress({ extras, done, total })
     }
   }
-
-  const report = () => {
-    onProgress({ extras: new Map(extras), done: extras.size, total: queued.size })
-  }
-
-  report()
-
-  for (let iter = 0; iter < maxIterations && frontier.length > 0; iter++) {
-    const next: number[] = []
-    for (let i = 0; i < frontier.length; i += 50) {
-      const batch = frontier.slice(i, i + 50)
-      let res: { Page: { media: ExpandedMedia[] | null } } | null
-      try {
-        res = await request<{ Page: { media: ExpandedMedia[] | null } }>({
-          url: endpoint,
-          document: pageQuery,
-          variables: { ids: batch },
-        })
-      } catch (err) {
-        console.error('expansion batch failed', err)
-        for (const id of batch) extras.set(id, { id })
-        report()
-        continue
-      }
-      for (const m of res.Page.media ?? []) {
-        extras.set(m.id, m)
-        for (const edge of m.relations?.edges ?? []) {
-          if (!acceptEdge(edge)) continue
-          const id = edge.node.id
-          if (seenIds.has(id) || queued.has(id)) continue
-          queued.add(id)
-          next.push(id)
-        }
-      }
-      report()
-    }
-    frontier = next
-  }
-
-  return extras
+  throw new Error(`expansion still incomplete after ${String(MAX_ROUNDS)} rounds`)
 }
