@@ -17,7 +17,6 @@
     "generate": "graphql-codegen --config codegen.yml"
   },
   "dependencies": {
-    "@dagrejs/dagre": "^3.0.0",
     "@xyflow/react": "^12.0.0",
     "graphql": "^16.14.0",
     "graphql-request": "^7.4.0",
